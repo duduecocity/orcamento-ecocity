@@ -23,8 +23,16 @@
     if(!adsEnabled||!eligibleWhatsAppSendTo||coverageStatus!=='eligible')return false;
     if(cta&&convertedWhatsAppCtas.has(cta))return false;
     if(cta)convertedWhatsAppCtas.add(cta);
-    gtag('event','conversion',{send_to:eligibleWhatsAppSendTo});
-    return true;
+    // O temporizador local funciona mesmo sem a biblioteca do Google.
+    return new Promise(resolve=>{
+      const maxWaitMs=600;
+      const timer=setTimeout(resolve,maxWaitMs);
+      const done=()=>{clearTimeout(timer);resolve()};
+      try {
+        gtag('event','conversion',{send_to:eligibleWhatsAppSendTo,
+          event_callback:done,event_timeout:maxWaitMs});
+      } catch {done()}
+    });
   }
   function trackEligiblePhone(coverageStatus,cta){
     if(!adsEnabled||!eligiblePhoneSendTo||coverageStatus!=='eligible')return false;
@@ -63,7 +71,8 @@ section{padding:clamp(62px,6.4vw,100px) 0}section h2{font-size:clamp(36px,4vw,64
 .result.show{margin-top:20px;padding:18px;border-left:4px solid #ad6a09;background:white;font-size:16px}
 .result.show.eligible{border-color:var(--leaf)}.result.show.ineligible,.result.show.error{border-color:#983d25}
 .result-cta{display:inline-flex;align-items:center;justify-content:center;background:var(--leaf);color:white;border-radius:7px;padding:12px 17px;margin:10px 10px 0 0;font-weight:600}
-.result-cta:first-of-type{display:flex;width:fit-content}
+button.result-cta{display:flex;width:fit-content;border:0}
+button.wa-same{display:block;min-height:44px;padding:8px 0;border:0;background:transparent;color:var(--pine);text-decoration:underline;text-underline-offset:3px;font-weight:600}
 .result-cta[href^="tel"]{color:var(--pine);background:#e8f3ee}
 #coverage-map{height:clamp(350px,48vw,570px);position:relative;background:#e9eeeb;color:var(--ink);border-radius:12px;overflow:hidden}
 #coverage-map img{max-width:none}.map-fallback{display:grid;place-items:center;text-align:center;height:100%;padding:20px}
@@ -163,7 +172,42 @@ function updateFloatingCta(){const r=consultSection.getBoundingClientRect();cons
 addEventListener('scroll',updateFloatingCta,{passive:true});addEventListener('resize',updateFloatingCta);addEventListener('hashchange',()=>setTimeout(updateFloatingCta,80));setTimeout(updateFloatingCta,250);
 document.querySelectorAll('.coverage-shortcut').forEach(link=>link.addEventListener('click',()=>emit('coverage_cta_click',{cta_placement:link.dataset.placement||'unknown'})));
 function show(kind,html){result.className=`result show ${kind}`;result.innerHTML=html}
-function whatsapp(address,label='Continuar com o escritório',coverageStatus='manual_review'){const url=EcocityCoverage.buildWhatsAppUrl({phone:'551155601433',cep:address.cep,number:address.number,city:address.city||'',requestId:address.request_id||''});const a=document.createElement('a');a.className='result-cta';a.href=url;a.textContent=label;a.target='_blank';a.rel='noopener noreferrer';a.dataset.coverageStatus=coverageStatus;a.addEventListener('click',()=>trackWhatsApp(a.dataset.coverageStatus,a));result.appendChild(a)}
+function whatsapp(address,label='Continuar com o escritório',coverageStatus='manual_review'){
+  const details={phone:'551155601433',cep:address.cep,number:address.number,city:address.city||'',requestId:address.request_id||''};
+  const primary=document.createElement('button');
+  const same=document.createElement('button');
+  primary.type=same.type='button';
+  primary.className='result-cta';
+  primary.textContent=label;
+  primary.setAttribute('aria-label',label+' pelo WhatsApp (abre em nova aba)');
+  same.className='wa-same';
+  same.textContent='Abrir WhatsApp nesta aba';
+  let clickProcessing, navigating=false;
+  const openContact=(event)=>{
+    if(!event.isTrusted || !primary.isConnected || navigating)return;
+    const url=EcocityCoverage.buildWhatsAppUrl(details);
+    const here=event.currentTarget===same;
+    if(!here){
+      try {window.open(url,'_blank','noopener,noreferrer')} catch {
+        same.focus();
+      }
+    }
+    if(!clickProcessing){
+      try {clickProcessing=Promise.resolve(trackWhatsApp(coverageStatus,primary))}
+      catch {clickProcessing=Promise.resolve()}
+    }
+    if(!here)return;
+    navigating=true;
+    const go=()=>{
+      navigating=false;
+      if(primary.isConnected && same.isConnected)window.location.assign(url);
+    };
+    clickProcessing.then(go,go);
+  };
+  primary.addEventListener('click',openContact);
+  same.addEventListener('click',openContact);
+  result.append(primary,same);
+}
 function phone(coverageStatus='eligible'){const a=document.createElement('a');a.className='result-cta';a.href='tel:+551155601433';a.textContent='Ligar para o escritório';a.dataset.coverageStatus=coverageStatus;a.addEventListener('click',()=>trackPhone(a.dataset.coverageStatus,a));result.appendChild(a)}
 const coverageCoordinator=EcocityCoverage.createRequestCoordinator();
 async function resolveCity(cep,signal){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);if(signal){if(signal.aborted)controller.abort();else signal.addEventListener('abort',()=>controller.abort(),{once:true})}try{const response=await fetch(`https://viacep.com.br/ws/${cep}/json/`,{headers:{Accept:'application/json'},signal:controller.signal,cache:'no-store'});if(!response.ok)throw new Error();const address=await response.json();if(address.erro)throw new Error();return address.localidade||''}catch(_){return ''}finally{clearTimeout(timer)}}
